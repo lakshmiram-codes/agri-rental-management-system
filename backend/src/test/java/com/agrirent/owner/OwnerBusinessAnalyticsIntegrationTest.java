@@ -21,6 +21,7 @@ import org.springframework.test.web.servlet.MvcResult;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
@@ -199,7 +200,7 @@ class OwnerBusinessAnalyticsIntegrationTest {
                 .durationHours(new BigDecimal("2.00")).landArea(new BigDecimal("2.00"))
                 .estimatedCost(new BigDecimal("7777.00")).bookingStatus(BookingStatus.COMPLETED).build());
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
         Invoice inv1 = invoiceRepository.saveAndFlush(Invoice.builder()
                 .invoiceNumber("INV-A1-" + s).booking(b1).farmer(farmer).ownerBusiness(biz)
                 .issueDate(today).dueDate(today.plusDays(7))
