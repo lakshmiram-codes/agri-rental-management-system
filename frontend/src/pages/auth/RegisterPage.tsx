@@ -56,6 +56,7 @@ type RegisterField =
   | 'district'
   | 'licenseNumber'
   | 'businessName'
+  | 'businessAddress'
   | 'serviceArea';
 
 export function RegisterPage() {
@@ -113,7 +114,7 @@ export function RegisterPage() {
       next.phone = 'Enter a valid 10–13 digit phone number.';
     }
     if (!isStrongEnoughPassword(password)) {
-      next.password = 'Password must be at least 6 characters.';
+      next.password = 'Password must be between 8 and 128 characters.';
     }
     if (confirmPassword !== password) {
       next.confirmPassword = 'Passwords do not match.';
@@ -130,6 +131,7 @@ export function RegisterPage() {
 
     if (role === 'OWNER') {
       if (!businessName.trim()) next.businessName = 'Enter your rental business name.';
+      if (!businessAddress.trim()) next.businessAddress = 'Enter your business yard or office address.';
       if (!serviceArea.trim()) next.serviceArea = 'Specify your service area.';
     }
 
@@ -183,6 +185,9 @@ export function RegisterPage() {
       });
     } catch (err) {
       const apiErr = err as ApiError;
+      if (apiErr.errors) {
+        setErrors((prev) => ({ ...prev, ...(apiErr.errors as ValidationErrors<RegisterField>) }));
+      }
       setFormError(apiErr.message || 'Registration failed. Please review your details.');
     }
   };
@@ -378,10 +383,12 @@ export function RegisterPage() {
               />
             </div>
             <FormInput
-              label="Business Address (optional)"
+              label="Business Address"
               value={businessAddress}
               onChange={(e) => setBusinessAddress(e.target.value)}
               placeholder="Yard or office address"
+              error={errors.businessAddress}
+              required
             />
           </div>
         )}
@@ -401,7 +408,7 @@ export function RegisterPage() {
             type={showPassword ? 'text' : 'password'}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="Min 6 characters"
+            placeholder="Min 8 characters"
             error={errors.password}
             required
             rightAdornment={

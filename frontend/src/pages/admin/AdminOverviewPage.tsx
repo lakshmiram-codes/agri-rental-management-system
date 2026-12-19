@@ -1,8 +1,11 @@
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Activity,
+  AlertCircle,
   ArrowRight,
   FileText,
+  RefreshCw,
   Settings,
   ShieldCheck,
   UserCheck,
@@ -11,9 +14,12 @@ import {
 import { PageHeader } from '@/components/common/PageHeader';
 import { StatCard } from '@/components/common/StatCard';
 import { StatusBadge } from '@/components/common/StatusBadge';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { SectionCard } from '@/components/dashboard/SectionCard';
 import { ActivityFeed, type ActivityFeedItem } from '@/components/dashboard/ActivityFeed';
 import { useAppData } from '@/context/AppDataContext';
+import { adminService } from '@/services';
+import type { AdminDashboardResponse, ApiError, BackendAuditLogResponse } from '@/types';
 
 /**
  * Platform-level Admin overview.
@@ -22,71 +28,152 @@ import { useAppData } from '@/context/AppDataContext';
 export function AdminOverviewPage() {
   const { users, owners, bookings, ownerRequests, auditLogs, isPreviewMode } = useAppData();
 
-  const farmerCount = users.filter((u) => u.role === 'FARMER').length;
-  const operatorCount = users.filter((u) => u.role === 'OPERATOR').length;
-  const ownerCount = users.filter((u) => u.role === 'OWNER').length;
-  const approvedBusinesses = owners.filter((o) => o.approvalStatus === 'APPROVED').length;
-  const pendingRequests = ownerRequests.filter((r) => r.status === 'PENDING');
+  const [dashboard, setDashboard] = useState<AdminDashboardResponse | null>(null);
+  const [liveLogs, setLiveLogs] = useState<BackendAuditLogResponse[]>([]);
+  const [loading, setLoading] = useState(!isPreviewMode);
+  const [error, setError] = useState<string | null>(null);
 
-  const recentAuditItems: ActivityFeedItem[] = auditLogs.slice(0, 5).map((log) => ({
-    id: log.id,
-    title: `${log.action.replace(/_/g, ' ')}`,
-    description: `${log.actorName} (${log.actorRole}) · ${log.targetEntity}`,
-    timestamp: log.createdAt,
-    icon: <FileText className="h-4 w-4" aria-hidden="true" />,
-    badge: <StatusBadge status={log.status} />,
-  }));
+  const loadLiveAdminOverview = useCallback(async () => {
+    if (isPreviewMode) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [dashRes, logsRes] = await Promise.all([
+        adminService.getDashboard(),
+        adminService.getAuditLogs(0, 5),
+      ]);
+      setDashboard(dashRes.data);
+      setLiveLogs(logsRes.data.items);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setError(apiErr.message || 'Unable to load admin dashboard.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isPreviewMode]);
+
+  useEffect(() => {
+    if (!isPreviewMode) {
+      void loadLiveAdminOverview();
+    }
+  }, [isPreviewMode, loadLiveAdminOverview]);
+
+  if (!isPreviewMode && loading) {
+    return <LoadingSpinner label="Loading platform administration..." />;
+  }
+
+  const farmerCount = isPreviewMode
+    ? users.filter((u) => u.role === 'FARMER').length
+    : dashboard?.usersByRole?.FARMER ?? 0;
+  const operatorCount = isPreviewMode
+    ? users.filter((u) => u.role === 'OPERATOR').length
+    : dashboard?.usersByRole?.OPERATOR ?? 0;
+  const ownerCount = isPreviewMode
+    ? users.filter((u) => u.role === 'OWNER').length
+    : dashboard?.usersByRole?.OWNER ?? 0;
+
+  const totalUsersCount = isPreviewMode ? users.length : dashboard?.totalUsers ?? 0;
+  const pendingApprovalsCount = isPreviewMode
+    ? ownerRequests.filter((r) => r.status === 'PENDING').length
+    : dashboard?.pendingOwnerApprovals ?? 0;
+  const secondCardTitle = isPreviewMode ? 'Approved Businesses' : 'Active Equipment';
+  const secondCardValue = isPreviewMode
+    ? owners.filter((o) => o.approvalStatus === 'APPROVED').length
+    : dashboard?.activeEquipmentCount ?? 0;
+  const secondCardSubtitle = isPreviewMode
+    ? 'Registered rental vendors'
+    : `${dashboard?.activeUsers ?? 0} active users`;
+
+  const totalBookingsCount = isPreviewMode ? bookings.length : dashboard?.totalBookings ?? 0;
+
+  const recentAuditItems: ActivityFeedItem[] = (isPreviewMode ? auditLogs.slice(0, 5) : liveLogs).map(
+    (log) => ({
+      id: log.id,
+      title: `${log.action.replace(/_/g, ' ')}`,
+      description: `${log.actorName} (${log.actorRole}) · ${log.targetEntity}`,
+      timestamp: log.createdAt,
+      icon: <FileText className="h-4 w-4" aria-hidden="true" />,
+      badge: <StatusBadge status={log.status} />,
+    })
+  );
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Platform Administration"
         description="High-level user, rental-business, approval, and platform activity overview. Private vendor financial records are intentionally excluded."
-        badge={isPreviewMode ? <StatusBadge status="PENDING" label="Sample Platform Data" showDot={false} /> : undefined}
+        badge={
+          isPreviewMode ? (
+            <StatusBadge status="PENDING" label="Sample Platform Data" showDot={false} />
+          ) : undefined
+        }
         actions={
           <Link to="/admin/approvals" className="btn-primary">
             <UserCheck className="h-4 w-4" aria-hidden="true" />
-            Review Approvals ({pendingRequests.length})
+            Review Approvals ({pendingApprovalsCount})
           </Link>
         }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadLiveAdminOverview()}
+            className="btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs text-slate-600 shadow-card">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-agri-700" aria-hidden="true" />
         <p>
           <strong>Governance &amp; privacy boundary:</strong> Admin tools govern accounts, vendor
           approvals, monitoring, and platform settings — private owner invoices, payments, and
-          financial analytics are not displayed here. Frontend route guards do not replace backend
-          Spring Security Admin authorization.
+          financial analytics are excluded (`financialDataExcluded: true`).
         </p>
       </div>
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           title="Total Users"
-          value={users.length}
+          value={totalUsersCount}
           subtitle={`${farmerCount} farmers · ${operatorCount} ops · ${ownerCount} owners`}
           icon={<Users className="h-5 w-5" />}
           tone="primary"
         />
         <StatCard
-          title="Approved Businesses"
-          value={approvedBusinesses}
-          subtitle="Registered rental vendors"
+          title={secondCardTitle}
+          value={secondCardValue}
+          subtitle={secondCardSubtitle}
           icon={<UserCheck className="h-5 w-5" />}
           tone="success"
         />
         <StatCard
           title="Pending Approvals"
-          value={pendingRequests.length}
+          value={pendingApprovalsCount}
           subtitle="Owner applications awaiting review"
           icon={<ShieldCheck className="h-5 w-5" />}
-          tone={pendingRequests.length > 0 ? 'warning' : 'neutral'}
+          tone={pendingApprovalsCount > 0 ? 'warning' : 'neutral'}
         />
         <StatCard
           title="Platform Bookings"
-          value={bookings.length}
-          subtitle="Aggregate count only (no financials)"
+          value={totalBookingsCount}
+          subtitle={
+            isPreviewMode
+              ? 'Aggregate count only (no financials)'
+              : `${dashboard?.activeBookings ?? 0} active · ${dashboard?.openBreakdowns ?? 0} breakdowns`
+          }
           icon={<Activity className="h-5 w-5" />}
           tone="info"
         />
@@ -95,7 +182,7 @@ export function AdminOverviewPage() {
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <SectionCard
           title="Recent Platform Audit Activity"
-          description="Sample platform-level action log."
+          description="Read-only operational audit events."
           className="lg:col-span-2"
           actions={
             <Link

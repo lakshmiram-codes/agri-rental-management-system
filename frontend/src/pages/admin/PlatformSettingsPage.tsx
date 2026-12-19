@@ -1,13 +1,16 @@
-import { useState, type FormEvent } from 'react';
-import { Info, RotateCcw, Save } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { AlertCircle, Info, RefreshCw, RotateCcw, Save } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { SectionCard } from '@/components/dashboard/SectionCard';
 import { StatusBadge } from '@/components/common/StatusBadge';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { ConfirmationDialog } from '@/components/common/ConfirmationDialog';
 import { FormInput } from '@/components/forms/FormInput';
 import { useAuth } from '@/context/AuthContext';
 import { useAppData } from '@/context/AppDataContext';
 import { useToastContext } from '@/context/ToastContext';
+import { adminService } from '@/services';
+import type { ApiError } from '@/types';
 import { formatDateTime } from '@/utils/format';
 import { isPositiveNumber, isValidEmail, type ValidationErrors } from '@/utils/validation';
 
@@ -16,9 +19,14 @@ export function PlatformSettingsPage() {
   const { settings, updatePlatformSettings, resetPreviewData, isPreviewMode } = useAppData();
   const { toast } = useToastContext();
 
+  const [loading, setLoading] = useState(!isPreviewMode);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [platformName, setPlatformName] = useState(settings.platformName);
   const [supportEmail, setSupportEmail] = useState(settings.supportEmail);
   const [supportPhone, setSupportPhone] = useState(settings.supportPhone);
+  const [defaultCurrency, setDefaultCurrency] = useState(settings.defaultCurrency || 'INR');
   const [maxDuration, setMaxDuration] = useState(String(settings.maxBookingDurationHours));
   const [requireOwnerApproval, setRequireOwnerApproval] = useState(settings.requireOwnerApproval);
   const [allowGroupBookings, setAllowGroupBookings] = useState(settings.allowGroupBookings);
@@ -26,12 +34,45 @@ export function PlatformSettingsPage() {
     settings.enableConflictWarnings
   );
   const [maintenanceMode, setMaintenanceMode] = useState(settings.maintenanceMode);
+  const [updatedAt, setUpdatedAt] = useState(settings.updatedAt);
+
   const [errors, setErrors] = useState<
     ValidationErrors<'platformName' | 'supportEmail' | 'maxDuration'>
   >({});
   const [resetOpen, setResetOpen] = useState(false);
 
-  const handleSave = (event: FormEvent<HTMLFormElement>) => {
+  const loadLiveSettings = useCallback(async () => {
+    if (isPreviewMode) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminService.getSettings();
+      const s = res.data;
+      setPlatformName(s.platformName);
+      setSupportEmail(s.supportEmail);
+      setSupportPhone(s.supportPhone);
+      setDefaultCurrency(s.defaultCurrency || 'INR');
+      setMaxDuration(String(s.maxBookingDurationHours));
+      setRequireOwnerApproval(s.requireOwnerApproval);
+      setAllowGroupBookings(s.allowGroupBookings);
+      setEnableConflictWarnings(s.enableConflictWarnings);
+      setMaintenanceMode(s.maintenanceMode);
+      setUpdatedAt(s.updatedAt);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setError(apiErr.message || 'Unable to load platform settings.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isPreviewMode]);
+
+  useEffect(() => {
+    if (!isPreviewMode) {
+      void loadLiveSettings();
+    }
+  }, [isPreviewMode, loadLiveSettings]);
+
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next: typeof errors = {};
     if (!platformName.trim()) next.platformName = 'Platform name is required.';
@@ -40,6 +81,31 @@ export function PlatformSettingsPage() {
 
     setErrors(next);
     if (Object.keys(next).length > 0 || !user) return;
+
+    if (!isPreviewMode) {
+      setSaving(true);
+      try {
+        const res = await adminService.updateSettings({
+          platformName: platformName.trim(),
+          supportEmail: supportEmail.trim(),
+          supportPhone: supportPhone.trim(),
+          defaultCurrency: defaultCurrency.trim() || 'INR',
+          requireOwnerApproval,
+          allowGroupBookings,
+          enableConflictWarnings,
+          maintenanceMode,
+          maxBookingDurationHours: Math.round(Number(maxDuration)),
+        });
+        setUpdatedAt(res.data.updatedAt);
+        toast.success('Platform settings saved', 'Configuration updated and audit logged.');
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to save settings', apiErr.message);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
 
     updatePlatformSettings(
       {
@@ -60,21 +126,51 @@ export function PlatformSettingsPage() {
     );
   };
 
+  if (!isPreviewMode && loading) {
+    return <LoadingSpinner label="Loading platform settings..." />;
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Platform Settings"
-        description={`Last updated ${formatDateTime(settings.updatedAt)}`}
-        badge={isPreviewMode ? <StatusBadge status="PENDING" label="Sample Config" showDot={false} /> : undefined}
+        description={`Last updated ${formatDateTime(updatedAt)}`}
+        badge={
+          isPreviewMode ? (
+            <StatusBadge status="PENDING" label="Sample Config" showDot={false} />
+          ) : undefined
+        }
       />
 
-      <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
-        <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
-        <p>
-          Changes here are stored strictly in browser local preview state and <strong>do not</strong> modify a
-          live platform or Spring Boot configuration.
-        </p>
-      </div>
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadLiveSettings()}
+            className="btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
+
+      {isPreviewMode && (
+        <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+          <Info className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
+          <p>
+            Changes here are stored strictly in browser local preview state and{' '}
+            <strong>do not</strong> modify a live platform or Spring Boot configuration.
+          </p>
+        </div>
+      )}
 
       <SectionCard title="General Settings">
         <form onSubmit={handleSave} className="space-y-5" noValidate>
@@ -115,7 +211,9 @@ export function PlatformSettingsPage() {
             <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-3">
               <div>
                 <p className="font-medium text-slate-900">Require Admin Approval for Owners</p>
-                <p className="text-xs text-slate-500">New rental vendors remain pending until reviewed.</p>
+                <p className="text-xs text-slate-500">
+                  New rental vendors remain pending until reviewed.
+                </p>
               </div>
               <input
                 type="checkbox"
@@ -128,7 +226,9 @@ export function PlatformSettingsPage() {
             <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-3">
               <div>
                 <p className="font-medium text-slate-900">Allow Group Bookings</p>
-                <p className="text-xs text-slate-500">Enable shared collective requests by farmers.</p>
+                <p className="text-xs text-slate-500">
+                  Enable shared collective requests by farmers.
+                </p>
               </div>
               <input
                 type="checkbox"
@@ -141,7 +241,9 @@ export function PlatformSettingsPage() {
             <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-3">
               <div>
                 <p className="font-medium text-slate-900">Enable Booking Conflict Warnings</p>
-                <p className="text-xs text-slate-500">Warn users and block overlapping approvals in local preview mode.</p>
+                <p className="text-xs text-slate-500">
+                  Surface overlapping schedule warnings across booking flows.
+                </p>
               </div>
               <input
                 type="checkbox"
@@ -153,8 +255,10 @@ export function PlatformSettingsPage() {
 
             <label className="flex items-center justify-between gap-4 rounded-lg border border-slate-200 p-3">
               <div>
-                <p className="font-medium text-slate-900">Maintenance Mode Flag (Sample)</p>
-                <p className="text-xs text-slate-500">Visual toggle only — does not take down any live server.</p>
+                <p className="font-medium text-slate-900">Maintenance Mode Flag</p>
+                <p className="text-xs text-slate-500">
+                  Platform-wide maintenance flag persisted in singleton settings.
+                </p>
               </div>
               <input
                 type="checkbox"
@@ -176,9 +280,9 @@ export function PlatformSettingsPage() {
                 Reset Sample Data
               </button>
             )}
-            <button type="submit" className="btn-primary ml-auto">
+            <button type="submit" disabled={saving} className="btn-primary ml-auto">
               <Save className="h-4 w-4" aria-hidden="true" />
-              Save Settings
+              {saving ? 'Saving...' : 'Save Settings'}
             </button>
           </div>
         </form>

@@ -9,6 +9,7 @@ export interface NavbarProps {
   user: User;
   pageTitle?: string;
   isPreviewMode?: boolean;
+  notificationsUnavailable?: boolean;
   notifications: ReadonlyArray<Notification>;
   onOpenMobileMenu: () => void;
   onMarkNotificationRead: (id: string) => void;
@@ -22,6 +23,7 @@ export function Navbar({
   user,
   pageTitle,
   isPreviewMode = false,
+  notificationsUnavailable = false,
   notifications,
   onOpenMobileMenu,
   onMarkNotificationRead,
@@ -111,6 +113,7 @@ export function Navbar({
             <div className="absolute right-0 mt-2 z-40">
               <NotificationPanel
                 notifications={notifications}
+                unavailable={notificationsUnavailable}
                 onMarkAsRead={onMarkNotificationRead}
                 onMarkAllAsRead={onMarkAllNotificationsRead}
                 onSelectNotification={onSelectNotification}

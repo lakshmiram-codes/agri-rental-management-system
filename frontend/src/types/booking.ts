@@ -5,6 +5,7 @@ export type BookingStatus =
   | 'APPROVED'
   | 'REJECTED'
   | 'SCHEDULED'
+  | 'ASSIGNED'
   | 'IN_PROGRESS'
   | 'COMPLETED'
   | 'VERIFIED'

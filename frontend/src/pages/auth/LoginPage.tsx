@@ -57,6 +57,7 @@ export function LoginPage() {
   const [resetIdentifier, setResetIdentifier] = useState('');
   const [resetMessage, setResetMessage] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
+  const [resetUnavailable, setResetUnavailable] = useState(false);
 
   const redirectForVerifiedRole = (verifiedRole: UserRole) => {
     const requested = locationState?.from?.pathname;
@@ -100,7 +101,19 @@ export function LoginPage() {
       redirectForVerifiedRole(verifiedUser.role);
     } catch (err) {
       const apiErr = err as ApiError;
-      setFormError(apiErr.message || 'Invalid credentials or backend unavailable.');
+      if (apiErr.errors) {
+        setErrors((prev) => ({
+          ...prev,
+          ...(apiErr.errors as ValidationErrors<'identifier' | 'password'>),
+        }));
+      }
+      if (apiErr.statusCode === 401 && roleContext === 'OWNER') {
+        setFormError(
+          `${apiErr.message || 'Invalid credentials.'} If you recently registered as an Owner, your account remains locked until an Admin approves your business.`
+        );
+      } else {
+        setFormError(apiErr.message || 'Invalid credentials or backend unavailable.');
+      }
     }
   };
 
@@ -108,6 +121,7 @@ export function LoginPage() {
     event.preventDefault();
     setResetError(null);
     setResetMessage(null);
+    setResetUnavailable(false);
     if (!isValidEmailOrPhone(resetIdentifier)) {
       setResetError('Enter a valid email address or phone number.');
       return;
@@ -117,7 +131,15 @@ export function LoginPage() {
       setResetMessage(msg);
     } catch (err) {
       const apiErr = err as ApiError;
-      setResetError(apiErr.message || 'Unable to process reset request.');
+      if (apiErr.statusCode === 501) {
+        setResetUnavailable(true);
+        setResetMessage(
+          apiErr.message ||
+            'Password reset is unavailable because no email/SMS delivery provider is configured.'
+        );
+      } else {
+        setResetError(apiErr.message || 'Unable to process reset request.');
+      }
     }
   };
 
@@ -260,6 +282,7 @@ export function LoginPage() {
             onClick={() => {
               setResetMessage(null);
               setResetError(null);
+              setResetUnavailable(false);
               setResetIdentifier(identifier);
               setForgotOpen(true);
             }}
@@ -306,8 +329,17 @@ export function LoginPage() {
             required
           />
           {resetMessage && (
-            <div className="rounded-lg border border-agri-200 bg-agri-50 p-3 text-xs text-agri-800">
-              {resetMessage}
+            <div
+              className={
+                resetUnavailable
+                  ? 'rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900'
+                  : 'rounded-lg border border-agri-200 bg-agri-50 p-3 text-xs text-agri-800'
+              }
+            >
+              {resetUnavailable && (
+                <p className="mb-0.5 font-semibold">Password Reset Not Configured (HTTP 501)</p>
+              )}
+              <p>{resetMessage}</p>
             </div>
           )}
         </form>

@@ -1,16 +1,26 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CalendarCheck, Info, UsersRound } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CalendarCheck, Info, UsersRound } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { SectionCard } from '@/components/dashboard/SectionCard';
 import { StatusBadge } from '@/components/common/StatusBadge';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { FormInput } from '@/components/forms/FormInput';
 import { FormSelect } from '@/components/forms/FormSelect';
 import { FormTextarea } from '@/components/forms/FormTextarea';
 import { useAuth } from '@/context/AuthContext';
 import { useAppData } from '@/context/AppDataContext';
 import { useToastContext } from '@/context/ToastContext';
-import type { BookingType } from '@/types';
+import { bookingService, equipmentService, farmerService } from '@/services';
+import type {
+  AgriculturalField,
+  ApiError,
+  BackendEquipmentResponse,
+  BookingType,
+  Equipment,
+  EquipmentAvailabilityResponse,
+  EquipmentCategory,
+} from '@/types';
 import { formatCurrency } from '@/utils/format';
 import { isFutureOrTodayDate, isPositiveNumber, type ValidationErrors } from '@/utils/validation';
 
@@ -19,30 +29,79 @@ function toMinutes(time24: string): number {
   return Number(parts[0] ?? 0) * 60 + Number(parts[1] ?? 0);
 }
 
+function mapEquipmentItem(item: BackendEquipmentResponse): Equipment {
+  return {
+    id: item.id,
+    ownerId: item.ownerBusinessId,
+    ownerName: item.ownerBusinessName,
+    ownerBusinessName: item.ownerBusinessName,
+    name: item.name,
+    category: (item.categoryDisplayName || 'Other') as EquipmentCategory,
+    model: item.model,
+    description: item.description ?? '',
+    rentalPricePerHour: Number(item.rentalPricePerHour ?? item.rentalPrice ?? 0),
+    rentalPricePerAcre:
+      item.rentalPricePerAcre !== null && item.rentalPricePerAcre !== undefined
+        ? Number(item.rentalPricePerAcre)
+        : undefined,
+    location: item.location,
+    quantityTotal: item.quantityTotal,
+    quantityAvailable: item.quantityAvailable,
+    availability: item.availability,
+    maintenanceStatus: item.maintenanceStatus,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+function computeUtcWindow(
+  dateStr: string,
+  time24: string,
+  durationHours: number
+): { startDateTime: string; endDateTime: string } | null {
+  if (!dateStr || !time24 || !Number.isFinite(durationHours) || durationHours <= 0) {
+    return null;
+  }
+  const start = new Date(`${dateStr}T${time24}:00`);
+  if (Number.isNaN(start.getTime())) return null;
+  const end = new Date(start.getTime() + durationHours * 3600 * 1000);
+  return {
+    startDateTime: start.toISOString(),
+    endDateTime: end.toISOString(),
+  };
+}
+
 export function BookingFormPage() {
   const { user } = useAuth();
-  const { equipment, fields, bookings, createBooking, createGroupBooking, isPreviewMode } = useAppData();
+  const { equipment, fields, bookings, createBooking, createGroupBooking, isPreviewMode } =
+    useAppData();
   const { toast } = useToastContext();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const initialEqId = searchParams.get('equipmentId') ?? equipment[0]?.id ?? '';
-  const myFields = useMemo(
-    () => fields.filter((f) => f.farmerId === user?.id),
-    [fields, user?.id]
-  );
+  const initialEqIdParam = searchParams.get('equipmentId') ?? '';
 
-  const [equipmentId, setEquipmentId] = useState(initialEqId);
+  const [liveEquipment, setLiveEquipment] = useState<Equipment[]>([]);
+  const [liveFields, setLiveFields] = useState<AgriculturalField[]>([]);
+  const [loadingInit, setLoadingInit] = useState(!isPreviewMode);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [availabilityCheck, setAvailabilityCheck] =
+    useState<EquipmentAvailabilityResponse | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const [equipmentId, setEquipmentId] = useState(initialEqIdParam || (isPreviewMode ? equipment[0]?.id ?? '' : ''));
   const [bookingType, setBookingType] = useState<BookingType>('INDIVIDUAL');
   const [groupName, setGroupName] = useState('');
-  const [fieldId, setFieldId] = useState(myFields[0]?.id ?? 'CUSTOM');
+  const [fieldId, setFieldId] = useState('CUSTOM');
   const [customLocation, setCustomLocation] = useState('');
-  const [scheduledDate, setScheduledDate] = useState('2026-12-22');
+  const [scheduledDate, setScheduledDate] = useState(() => {
+    const tomorrow = new Date(Date.now() + 86400_000);
+    return tomorrow.toISOString().slice(0, 10);
+  });
   const [startTime, setStartTime] = useState('08:00');
   const [durationHours, setDurationHours] = useState('4');
-  const [landAreaAcres, setLandAreaAcres] = useState(
-    myFields[0] ? String(myFields[0].areaAcres) : '4'
-  );
+  const [landAreaAcres, setLandAreaAcres] = useState('4');
   const [instructions, setInstructions] = useState('');
   const [errors, setErrors] = useState<
     ValidationErrors<
@@ -50,7 +109,73 @@ export function BookingFormPage() {
     >
   >({});
 
-  const selectedEquipment = equipment.find((eq) => eq.id === equipmentId);
+  useEffect(() => {
+    if (isPreviewMode) {
+      const previewFields = fields.filter((f) => f.farmerId === user?.id);
+      if (previewFields[0]) {
+        setFieldId(previewFields[0].id);
+        setLandAreaAcres(String(previewFields[0].areaAcres));
+      }
+      if (!equipmentId && equipment[0]) {
+        setEquipmentId(equipment[0].id);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingInit(true);
+    setLoadError(null);
+
+    Promise.all([
+      equipmentService.getEquipment({ page: 0, size: 50 }),
+      farmerService.getFields(),
+    ])
+      .then(([eqRes, fieldsRes]) => {
+        if (cancelled) return;
+        const mappedEq = eqRes.data.items.map(mapEquipmentItem);
+        const mappedFields: AgriculturalField[] = fieldsRes.data.map((f) => ({
+          id: f.id,
+          farmerId: f.farmerId,
+          name: f.fieldName,
+          village: f.village,
+          district: f.district,
+          areaAcres: Number(f.landArea),
+          soilType: f.soilType ?? undefined,
+          cropType: f.cropType ?? undefined,
+          landmark: f.landmark ?? undefined,
+          notes: f.notes ?? undefined,
+        }));
+        setLiveEquipment(mappedEq);
+        setLiveFields(mappedFields);
+        if (!initialEqIdParam && mappedEq[0]) {
+          setEquipmentId(mappedEq[0].id);
+        }
+        if (mappedFields[0]) {
+          setFieldId(mappedFields[0].id);
+          setLandAreaAcres(String(mappedFields[0].areaAcres));
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const apiErr = err as ApiError;
+        setLoadError(apiErr.message || 'Unable to load equipment and fields.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingInit(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isPreviewMode, user?.id]);
+
+  const availableEquipmentList = isPreviewMode ? equipment : liveEquipment;
+  const myFields = useMemo(
+    () => (isPreviewMode ? fields.filter((f) => f.farmerId === user?.id) : liveFields),
+    [isPreviewMode, fields, liveFields, user?.id]
+  );
+
+  const selectedEquipment = availableEquipmentList.find((eq) => eq.id === equipmentId);
   const selectedField = myFields.find((f) => f.id === fieldId);
 
   const numericDuration = Number(durationHours);
@@ -59,13 +184,41 @@ export function BookingFormPage() {
       ? Math.round(selectedEquipment.rentalPricePerHour * numericDuration)
       : 0;
 
-  const isEquipmentShortage =
-    Boolean(selectedEquipment) &&
-    (selectedEquipment?.availability !== 'AVAILABLE' ||
-      (selectedEquipment?.quantityAvailable ?? 0) === 0);
+  useEffect(() => {
+    if (isPreviewMode || !equipmentId) {
+      setAvailabilityCheck(null);
+      return;
+    }
+    const window = computeUtcWindow(scheduledDate, startTime, Number(durationHours));
+    let cancelled = false;
+    equipmentService
+      .checkAvailability(
+        equipmentId,
+        window ? { startDateTime: window.startDateTime, endDateTime: window.endDateTime } : undefined
+      )
+      .then((res) => {
+        if (!cancelled) setAvailabilityCheck(res.data);
+      })
+      .catch(() => {
+        if (!cancelled) setAvailabilityCheck(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isPreviewMode, equipmentId, scheduledDate, startTime, durationHours]);
+
+  const isEquipmentShortage = isPreviewMode
+    ? Boolean(selectedEquipment) &&
+      (selectedEquipment?.availability !== 'AVAILABLE' ||
+        (selectedEquipment?.quantityAvailable ?? 0) === 0)
+    : availabilityCheck
+      ? !availabilityCheck.bookable || availabilityCheck.availableUnits === 0
+      : Boolean(selectedEquipment) &&
+        (selectedEquipment?.availability !== 'AVAILABLE' ||
+          (selectedEquipment?.quantityAvailable ?? 0) === 0);
 
   const potentialConflict = useMemo(() => {
-    if (!selectedEquipment || !scheduledDate || !startTime || !isPositiveNumber(durationHours)) {
+    if (!isPreviewMode || !selectedEquipment || !scheduledDate || !startTime || !isPositiveNumber(durationHours)) {
       return null;
     }
     const startMin = toMinutes(startTime);
@@ -82,12 +235,17 @@ export function BookingFormPage() {
       const exEnd = exStart + existing.durationHours * 60;
       return startMin < exEnd && exStart < endMin;
     });
-  }, [selectedEquipment, scheduledDate, startTime, durationHours, bookings]);
+  }, [isPreviewMode, selectedEquipment, scheduledDate, startTime, durationHours, bookings]);
 
   if (!user) return null;
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  if (!isPreviewMode && loadingInit) {
+    return <LoadingSpinner label="Loading booking form..." />;
+  }
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    setSubmitError(null);
     const next: typeof errors = {};
     if (!selectedEquipment) next.equipmentId = 'Please select equipment.';
     if (bookingType === 'GROUP' && !groupName.trim()) {
@@ -108,6 +266,67 @@ export function BookingFormPage() {
 
     setErrors(next);
     if (Object.keys(next).length > 0 || !selectedEquipment) return;
+
+    if (!isPreviewMode) {
+      const window = computeUtcWindow(scheduledDate, startTime, Number(durationHours));
+      if (!window) {
+        setErrors({ scheduledDate: 'Invalid schedule date or time.' });
+        return;
+      }
+
+      setSubmitting(true);
+      try {
+        if (bookingType === 'GROUP') {
+          const createdGroup = await bookingService.createGroupBooking({
+            groupName: groupName.trim(),
+            equipmentId: selectedEquipment.id,
+            leaderFieldId: selectedField?.id,
+            leaderLandArea: Number(landAreaAcres),
+            leaderVillage: selectedField?.village ?? (user.village || customLocation.trim() || undefined),
+            leaderDistrict: selectedField?.district ?? (user.district || undefined),
+            scheduledStartDateTime: window.startDateTime,
+            scheduledEndDateTime: window.endDateTime,
+            notes: instructions.trim() || undefined,
+          });
+          toast.success(
+            `Group booking ${createdGroup.data.groupReference} created`,
+            'Add participating farmers to calculate exact proportional cost shares.'
+          );
+          navigate('/farmer/groups');
+          return;
+        }
+
+        const resolvedLocation =
+          fieldId !== 'CUSTOM' && selectedField
+            ? `${selectedField.name} — ${selectedField.village}${selectedField.landmark ? ` (${selectedField.landmark})` : ''}`
+            : customLocation.trim();
+
+        const created = await bookingService.createBooking({
+          equipmentId: selectedEquipment.id,
+          fieldId: selectedField?.id,
+          fieldLocation: resolvedLocation,
+          startDateTime: window.startDateTime,
+          endDateTime: window.endDateTime,
+          landArea: Number(landAreaAcres),
+          areaUnit: 'ACRE',
+          instructions: instructions.trim() || undefined,
+        });
+
+        toast.success(
+          `Booking ${created.data.bookingReference} submitted`,
+          created.data.shortageAlertRecorded
+            ? 'Submitted as PENDING. No unit is currently free; a shortage alert was recorded for the Owner.'
+            : created.message
+        );
+        navigate(`/farmer/bookings/${created.data.id}`);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        setSubmitError(apiErr.message || 'Unable to submit booking request.');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
 
     const resolvedFieldName =
       fieldId !== 'CUSTOM' && selectedField ? selectedField.name : 'Custom Field';
@@ -180,13 +399,37 @@ export function BookingFormPage() {
       <PageHeader
         title="Book Agricultural Equipment"
         description="Submit an individual or group booking request with estimated pricing."
-        badge={isPreviewMode ? <StatusBadge status="PENDING" label="Sample Booking" showDot={false} /> : undefined}
+        badge={
+          isPreviewMode ? (
+            <StatusBadge status="PENDING" label="Sample Booking" showDot={false} />
+          ) : undefined
+        }
         actions={
           <Link to="/farmer/equipment" className="btn-secondary">
             Browse Marketplace
           </Link>
         }
       />
+
+      {loadError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{loadError}</span>
+        </div>
+      )}
+
+      {submitError && (
+        <div
+          role="alert"
+          className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+          <span>{submitError}</span>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <SectionCard title="Booking Details" className="lg:col-span-2">
@@ -197,7 +440,7 @@ export function BookingFormPage() {
               onChange={(e) => setEquipmentId(e.target.value)}
               error={errors.equipmentId}
               required
-              options={equipment.map((eq) => ({
+              options={availableEquipmentList.map((eq) => ({
                 value: eq.id,
                 label: `${eq.name} — ${formatCurrency(eq.rentalPricePerHour)}/hr (${eq.availability})`,
               }))}
@@ -209,10 +452,9 @@ export function BookingFormPage() {
                 <div>
                   <p className="font-semibold">Availability Notice / Possible Shortage</p>
                   <p className="mt-0.5">
-                    {selectedEquipment.name} is currently marked{' '}
-                    <strong>{selectedEquipment.availability}</strong> ({selectedEquipment.quantityAvailable}{' '}
-                    of {selectedEquipment.quantityTotal} available in sample data). You can submit this request,
-                    and the owner may propose an alternative machine or time slot.
+                    {availabilityCheck
+                      ? `${availabilityCheck.availableUnits} of ${availabilityCheck.totalUnits} units free for this window. ${availabilityCheck.note}`
+                      : `${selectedEquipment.name} is currently marked ${selectedEquipment.availability}. Submitting will record a shortage alert if no unit is free.`}
                   </p>
                 </div>
               </div>
@@ -227,13 +469,11 @@ export function BookingFormPage() {
                     Another booking ({potentialConflict.id}) is already scheduled on{' '}
                     <strong>{potentialConflict.scheduledDate}</strong> starting at{' '}
                     <strong>{potentialConflict.startTime}</strong> for {potentialConflict.durationHours} hrs.
-                    Consider choosing a different slot; submitting will flag this conflict for the Owner.
                   </p>
                 </div>
               </div>
             )}
 
-            {/* Individual vs Group toggle */}
             <div>
               <span className="label-base">Booking Type</span>
               <div className="grid grid-cols-2 gap-3">
@@ -354,15 +594,14 @@ export function BookingFormPage() {
               <Link to="/farmer/equipment" className="btn-secondary">
                 Cancel
               </Link>
-              <button type="submit" className="btn-primary">
-                Submit Booking Request
+              <button type="submit" disabled={submitting} className="btn-primary">
+                {submitting ? 'Submitting...' : 'Submit Booking Request'}
               </button>
             </div>
           </form>
         </SectionCard>
 
-        {/* Estimate Sidebar */}
-        <SectionCard title="Estimated Cost Summary" description="Preliminary sample calculation">
+        <SectionCard title="Estimated Cost Summary" description="Preliminary calculation">
           <div className="space-y-4 text-sm">
             {selectedEquipment ? (
               <>
@@ -405,8 +644,8 @@ export function BookingFormPage() {
             <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50 p-3 text-[11px] text-sky-900">
               <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-700" aria-hidden="true" />
               <p>
-                Final billing depends on actual machine working hours recorded by the operator.
-                Backend conflict validation must be enforced by Spring Boot.
+                All new bookings start as <strong>PENDING</strong> until approved by the Owner.
+                Final billing reflects actual completed work.
               </p>
             </div>
           </div>

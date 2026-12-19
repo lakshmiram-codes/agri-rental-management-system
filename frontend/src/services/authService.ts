@@ -1,40 +1,52 @@
 import type {
   ApiResponse,
-  AuthSession,
+  BackendAuthResponse,
+  BackendRegisterRequest,
+  BackendUserResponse,
   LoginCredentials,
-  RegisterPayload,
-  User,
 } from '@/types';
 import { apiClient, assertBackendMode } from './apiClient';
 import { API_ENDPOINTS } from './endpoints';
 
 /**
- * Auth API service (placeholder Spring Boot contract).
- * Real authentication/authorization must be enforced by the backend.
- * In local preview mode (VITE_USE_MOCK_DATA=true), AuthContext handles mock sessions separately.
+ * Auth API service aligned with Spring Boot AuthController (/api/auth/*).
+ * Real authentication/authorization is enforced by Spring Security on the backend.
  */
 export const authService = {
-  async login(credentials: LoginCredentials): Promise<ApiResponse<AuthSession>> {
+  async login(credentials: LoginCredentials): Promise<ApiResponse<BackendAuthResponse>> {
     assertBackendMode('authService.login');
-    const response = await apiClient.post<ApiResponse<AuthSession>>(
+    const response = await apiClient.post<ApiResponse<BackendAuthResponse>>(
       API_ENDPOINTS.AUTH.LOGIN,
       credentials
     );
     return response.data;
   },
 
-  async register(payload: RegisterPayload): Promise<ApiResponse<User>> {
+  async register(
+    payload: BackendRegisterRequest
+  ): Promise<ApiResponse<BackendUserResponse>> {
     assertBackendMode('authService.register');
-    const response = await apiClient.post<ApiResponse<User>>(
+    const response = await apiClient.post<ApiResponse<BackendUserResponse>>(
       API_ENDPOINTS.AUTH.REGISTER,
       payload
     );
     return response.data;
   },
 
-  async getCurrentUser(): Promise<ApiResponse<User>> {
+  async refresh(refreshToken: string): Promise<ApiResponse<BackendAuthResponse>> {
+    assertBackendMode('authService.refresh');
+    const response = await apiClient.post<ApiResponse<BackendAuthResponse>>(
+      API_ENDPOINTS.AUTH.REFRESH,
+      { refreshToken }
+    );
+    return response.data;
+  },
+
+  async getCurrentUser(): Promise<ApiResponse<BackendUserResponse>> {
     assertBackendMode('authService.getCurrentUser');
-    const response = await apiClient.get<ApiResponse<User>>(API_ENDPOINTS.AUTH.ME);
+    const response = await apiClient.get<ApiResponse<BackendUserResponse>>(
+      API_ENDPOINTS.AUTH.ME
+    );
     return response.data;
   },
 
@@ -47,9 +59,13 @@ export const authService = {
     return response.data;
   },
 
-  async logout(): Promise<ApiResponse<null>> {
+  async logout(refreshToken?: string): Promise<ApiResponse<null>> {
     assertBackendMode('authService.logout');
-    const response = await apiClient.post<ApiResponse<null>>(API_ENDPOINTS.AUTH.LOGOUT);
+    const body = refreshToken ? { refreshToken } : undefined;
+    const response = await apiClient.post<ApiResponse<null>>(
+      API_ENDPOINTS.AUTH.LOGOUT,
+      body
+    );
     return response.data;
   },
 };

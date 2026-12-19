@@ -1,8 +1,15 @@
-export type PaymentStatus = 'PAID' | 'PENDING' | 'PARTIAL' | 'OVERDUE' | 'REFUNDED';
+export type PaymentStatus =
+  | 'PAID'
+  | 'PENDING'
+  | 'PARTIAL'
+  | 'PARTIALLY_PAID'
+  | 'FAILED'
+  | 'OVERDUE'
+  | 'REFUNDED';
 
 export type PaymentMethod = 'UPI' | 'BANK_TRANSFER' | 'CASH' | 'CARD' | 'CREDIT';
 
-export type InvoiceStatus = 'ISSUED' | 'PAID' | 'PARTIALLY_PAID' | 'OVERDUE';
+export type InvoiceStatus = 'ISSUED' | 'PAID' | 'PARTIALLY_PAID' | 'OVERDUE' | 'CANCELLED';
 
 export interface Payment {
   id: string;

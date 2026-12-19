@@ -1,10 +1,11 @@
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Edit2, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { AlertCircle, Edit2, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { SearchBar } from '@/components/common/SearchBar';
 import { FilterDropdown } from '@/components/common/FilterDropdown';
 import { DataTable, type DataTableColumn } from '@/components/common/DataTable';
 import { StatusBadge } from '@/components/common/StatusBadge';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { Modal } from '@/components/common/Modal';
 import { ConfirmationDialog } from '@/components/common/ConfirmationDialog';
 import { FormInput } from '@/components/forms/FormInput';
@@ -13,11 +14,17 @@ import { FormTextarea } from '@/components/forms/FormTextarea';
 import { useAuth } from '@/context/AuthContext';
 import { useAppData } from '@/context/AppDataContext';
 import { useToastContext } from '@/context/ToastContext';
-import type {
-  Equipment,
-  EquipmentAvailability,
-  EquipmentCategory,
-  MaintenanceCondition,
+import { equipmentService } from '@/services';
+import {
+  EQUIPMENT_CATEGORY_DISPLAY,
+  type ApiError,
+  type BackendEquipmentResponse,
+  type Equipment,
+  type EquipmentAvailability,
+  type EquipmentCategory,
+  type EquipmentCategoryCode,
+  type MaintenanceCondition,
+  type PricingUnit,
 } from '@/types';
 import { EQUIPMENT_CATEGORIES } from '@/utils/constants';
 import { formatCurrency } from '@/utils/format';
@@ -25,9 +32,10 @@ import { isPositiveNumber, type ValidationErrors } from '@/utils/validation';
 
 interface EquipmentDraft {
   name: string;
-  category: EquipmentCategory;
+  category: string;
   model: string;
   description: string;
+  pricingUnit: PricingUnit;
   rentalPricePerHour: string;
   rentalPricePerAcre: string;
   location: string;
@@ -39,21 +47,89 @@ interface EquipmentDraft {
   imageLabel: string;
 }
 
-const EMPTY_DRAFT: EquipmentDraft = {
-  name: '',
-  category: 'Tractor',
-  model: '',
-  description: '',
-  rentalPricePerHour: '',
-  rentalPricePerAcre: '',
-  location: '',
-  quantityTotal: '1',
-  availability: 'AVAILABLE',
-  maintenanceStatus: 'GOOD',
-  horsepower: '',
-  fuelType: 'Diesel',
-  imageLabel: '',
-};
+function getEmptyDraft(isPreviewMode: boolean): EquipmentDraft {
+  return {
+    name: '',
+    category: isPreviewMode ? 'Tractor' : 'TRACTOR',
+    model: '',
+    description: '',
+    pricingUnit: 'PER_HOUR',
+    rentalPricePerHour: '',
+    rentalPricePerAcre: '',
+    location: '',
+    quantityTotal: '1',
+    availability: 'AVAILABLE',
+    maintenanceStatus: 'GOOD',
+    horsepower: '',
+    fuelType: 'Diesel',
+    imageLabel: '',
+  };
+}
+
+interface EquipmentRow {
+  id: string;
+  name: string;
+  categoryLabel: string;
+  categoryCode?: EquipmentCategoryCode;
+  model: string;
+  description: string;
+  pricingUnit?: PricingUnit;
+  rentalPricePerHour: number;
+  rentalPricePerAcre?: number;
+  location: string;
+  quantityTotal: number;
+  quantityAvailable: number;
+  availability: EquipmentAvailability;
+  maintenanceStatus: MaintenanceCondition;
+  horsepower?: string;
+  fuelType?: string;
+  imageUrl?: string;
+}
+
+function mapPreviewRow(eq: Equipment): EquipmentRow {
+  return {
+    id: eq.id,
+    name: eq.name,
+    categoryLabel: eq.category,
+    model: eq.model,
+    description: eq.description,
+    rentalPricePerHour: eq.rentalPricePerHour,
+    rentalPricePerAcre: eq.rentalPricePerAcre,
+    location: eq.location,
+    quantityTotal: eq.quantityTotal,
+    quantityAvailable: eq.quantityAvailable,
+    availability: eq.availability,
+    maintenanceStatus: eq.maintenanceStatus,
+    horsepower: eq.horsepower,
+    fuelType: eq.fuelType,
+    imageUrl: eq.imageUrl,
+  };
+}
+
+function mapBackendRow(eq: BackendEquipmentResponse): EquipmentRow {
+  return {
+    id: eq.id,
+    name: eq.name,
+    categoryLabel: eq.categoryDisplayName || EQUIPMENT_CATEGORY_DISPLAY[eq.category],
+    categoryCode: eq.category,
+    model: eq.model,
+    description: eq.description ?? '',
+    pricingUnit: eq.pricingUnit,
+    rentalPricePerHour: Number(eq.rentalPricePerHour ?? eq.rentalPrice ?? 0),
+    rentalPricePerAcre:
+      eq.rentalPricePerAcre !== null && eq.rentalPricePerAcre !== undefined
+        ? Number(eq.rentalPricePerAcre)
+        : undefined,
+    location: eq.location,
+    quantityTotal: eq.quantityTotal,
+    quantityAvailable: eq.quantityAvailable,
+    availability: eq.availability,
+    maintenanceStatus: eq.maintenanceStatus,
+    horsepower: eq.horsepower ?? undefined,
+    fuelType: eq.fuelType ?? undefined,
+    imageUrl: eq.imageUrl ?? undefined,
+  };
+}
 
 export function EquipmentManagementPage() {
   const { user } = useAuth();
@@ -61,26 +137,56 @@ export function EquipmentManagementPage() {
     useAppData();
   const { toast } = useToastContext();
 
+  const [liveEquipment, setLiveEquipment] = useState<BackendEquipmentResponse[]>([]);
+  const [loading, setLoading] = useState(!isPreviewMode);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [search, setSearch] = useState('');
   const [availabilityFilter, setAvailabilityFilter] = useState('ALL');
   const [modalOpen, setModalOpen] = useState(false);
-  const [editing, setEditing] = useState<Equipment | null>(null);
-  const [draft, setDraft] = useState<EquipmentDraft>(EMPTY_DRAFT);
+  const [editing, setEditing] = useState<EquipmentRow | null>(null);
+  const [draft, setDraft] = useState<EquipmentDraft>(() => getEmptyDraft(isPreviewMode));
   const [errors, setErrors] = useState<
     ValidationErrors<'name' | 'model' | 'rentalPricePerHour' | 'location' | 'quantityTotal'>
   >({});
-  const [toDelete, setToDelete] = useState<Equipment | null>(null);
+  const [toDelete, setToDelete] = useState<EquipmentRow | null>(null);
 
-  // Strict business isolation
-  const myEquipment = useMemo(
-    () => equipment.filter((eq) => eq.ownerId === user?.id),
-    [equipment, user?.id]
-  );
+  const loadLiveEquipment = useCallback(async () => {
+    if (isPreviewMode) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await equipmentService.getOwnerEquipment();
+      setLiveEquipment(res.data);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setError(apiErr.message || 'Unable to load owner equipment.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isPreviewMode]);
+
+  useEffect(() => {
+    if (!isPreviewMode && user) {
+      void loadLiveEquipment();
+    }
+  }, [isPreviewMode, user, loadLiveEquipment]);
+
+  const myEquipment = useMemo<EquipmentRow[]>(() => {
+    if (isPreviewMode) {
+      return equipment.filter((eq) => eq.ownerId === user?.id).map(mapPreviewRow);
+    }
+    return liveEquipment.map(mapBackendRow);
+  }, [isPreviewMode, equipment, liveEquipment, user?.id]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return myEquipment.filter((eq) => {
-      if (q && !`${eq.name} ${eq.category} ${eq.model} ${eq.location}`.toLowerCase().includes(q)) {
+      if (
+        q &&
+        !`${eq.name} ${eq.categoryLabel} ${eq.model} ${eq.location}`.toLowerCase().includes(q)
+      ) {
         return false;
       }
       if (availabilityFilter !== 'ALL' && eq.availability !== availabilityFilter) return false;
@@ -94,18 +200,19 @@ export function EquipmentManagementPage() {
 
   const openAdd = () => {
     setEditing(null);
-    setDraft(EMPTY_DRAFT);
+    setDraft(getEmptyDraft(isPreviewMode));
     setErrors({});
     setModalOpen(true);
   };
 
-  const openEdit = (item: Equipment) => {
+  const openEdit = (item: EquipmentRow) => {
     setEditing(item);
     setDraft({
       name: item.name,
-      category: item.category,
+      category: isPreviewMode ? item.categoryLabel : item.categoryCode ?? 'TRACTOR',
       model: item.model,
       description: item.description,
+      pricingUnit: item.pricingUnit ?? 'PER_HOUR',
       rentalPricePerHour: String(item.rentalPricePerHour),
       rentalPricePerAcre: item.rentalPricePerAcre ? String(item.rentalPricePerAcre) : '',
       location: item.location,
@@ -126,13 +233,13 @@ export function EquipmentManagementPage() {
     setDraft((prev) => ({ ...prev, imageLabel: file.name }));
   };
 
-  const handleSave = (event: FormEvent<HTMLFormElement>) => {
+  const handleSave = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next: typeof errors = {};
     if (!draft.name.trim()) next.name = 'Equipment name is required.';
     if (!draft.model.trim()) next.model = 'Model is required.';
     if (!isPositiveNumber(draft.rentalPricePerHour)) {
-      next.rentalPricePerHour = 'Enter hourly rate (> 0).';
+      next.rentalPricePerHour = 'Enter base/hourly rate (> 0).';
     }
     if (!draft.location.trim()) next.location = 'Service zone/location is required.';
     if (!isPositiveNumber(draft.quantityTotal)) next.quantityTotal = 'Enter quantity (≥ 1).';
@@ -141,9 +248,55 @@ export function EquipmentManagementPage() {
     if (Object.keys(next).length > 0) return;
 
     const totalQty = Math.max(1, Math.round(Number(draft.quantityTotal)));
+
+    if (!isPreviewMode) {
+      const hourlyPrice = Number(draft.rentalPricePerHour);
+      const acrePrice = draft.rentalPricePerAcre ? Number(draft.rentalPricePerAcre) : undefined;
+      const basePrice =
+        draft.pricingUnit === 'PER_ACRE' && acrePrice ? acrePrice : hourlyPrice;
+
+      setSaving(true);
+      try {
+        const requestPayload = {
+          name: draft.name.trim(),
+          category: draft.category as EquipmentCategoryCode,
+          model: draft.model.trim(),
+          description: draft.description.trim() || undefined,
+          rentalPrice: basePrice,
+          pricingUnit: draft.pricingUnit,
+          rentalPricePerHour: hourlyPrice,
+          rentalPricePerAcre: acrePrice,
+          location: draft.location.trim(),
+          quantityTotal: totalQty,
+          availability: draft.availability,
+          maintenanceStatus: draft.maintenanceStatus,
+          horsepower: draft.horsepower.trim() || undefined,
+          fuelType: draft.fuelType.trim() || undefined,
+          imageUrl: draft.imageLabel.trim() || undefined,
+        };
+
+        if (editing) {
+          const res = await equipmentService.updateEquipment(editing.id, requestPayload);
+          setLiveEquipment((prev) => prev.map((item) => (item.id === editing.id ? res.data : item)));
+          toast.success('Equipment updated', `${res.data.name} saved.`);
+        } else {
+          const res = await equipmentService.createEquipment(requestPayload);
+          setLiveEquipment((prev) => [res.data, ...prev]);
+          toast.success('Equipment added', `${res.data.name} added to your fleet.`);
+        }
+        setModalOpen(false);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to save equipment', apiErr.message);
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     const payload = {
       name: draft.name.trim(),
-      category: draft.category,
+      category: draft.category as EquipmentCategory,
       model: draft.model.trim(),
       description: draft.description.trim() || 'Agricultural rental machine (sample listing).',
       rentalPricePerHour: Number(draft.rentalPricePerHour),
@@ -173,7 +326,28 @@ export function EquipmentManagementPage() {
     setModalOpen(false);
   };
 
-  const columns: DataTableColumn<Equipment>[] = [
+  const handleConfirmDelete = async () => {
+    if (!toDelete) return;
+    if (!isPreviewMode) {
+      try {
+        await equipmentService.deleteEquipment(toDelete.id);
+        setLiveEquipment((prev) => prev.filter((item) => item.id !== toDelete.id));
+        toast.info('Equipment deactivated', `${toDelete.name} deactivated from active fleet.`);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to delete equipment', apiErr.message);
+      } finally {
+        setToDelete(null);
+      }
+      return;
+    }
+
+    deleteEquipment(toDelete.id);
+    toast.info('Equipment deleted', `${toDelete.name} removed from sample fleet.`);
+    setToDelete(null);
+  };
+
+  const columns: DataTableColumn<EquipmentRow>[] = [
     {
       key: 'name',
       header: 'Equipment',
@@ -181,7 +355,7 @@ export function EquipmentManagementPage() {
         <div>
           <p className="font-semibold text-slate-900">{row.name}</p>
           <p className="text-xs text-slate-500">
-            {row.category} · {row.model}
+            {row.categoryLabel} · {row.model}
           </p>
         </div>
       ),
@@ -250,12 +424,26 @@ export function EquipmentManagementPage() {
     },
   ];
 
+  const categoryOptions = isPreviewMode
+    ? EQUIPMENT_CATEGORIES.map((c) => ({ value: c, label: c }))
+    : (Object.entries(EQUIPMENT_CATEGORY_DISPLAY) as Array<[EquipmentCategoryCode, string]>).map(
+        ([code, label]) => ({ value: code, label })
+      );
+
+  if (!isPreviewMode && loading) {
+    return <LoadingSpinner label="Loading fleet equipment..." />;
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Equipment Management"
         description="Manage only your own rental fleet listings, pricing, availability, and maintenance status."
-        badge={isPreviewMode ? <StatusBadge status="PENDING" label="Sample Fleet" showDot={false} /> : undefined}
+        badge={
+          isPreviewMode ? (
+            <StatusBadge status="PENDING" label="Sample Fleet" showDot={false} />
+          ) : undefined
+        }
         actions={
           <button type="button" onClick={openAdd} className="btn-primary">
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -263,6 +451,26 @@ export function EquipmentManagementPage() {
           </button>
         }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadLiveEquipment()}
+            className="btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="card flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between">
         <div className="w-full md:max-w-sm">
@@ -292,7 +500,7 @@ export function EquipmentManagementPage() {
         data={filtered}
         keyExtractor={(row) => row.id}
         emptyTitle="No equipment listings yet"
-        emptyDescription="Add your first machine listing to make it visible in the sample marketplace."
+        emptyDescription="Add your first machine listing to make it visible in the marketplace."
         emptyAction={
           <button type="button" onClick={openAdd} className="btn-primary">
             Add Equipment
@@ -304,15 +512,24 @@ export function EquipmentManagementPage() {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title={editing ? 'Edit Equipment' : 'Add Equipment Listing'}
-        description="Saved in browser local preview state only."
+        description={
+          isPreviewMode
+            ? 'Saved in browser local preview state only.'
+            : 'Saved to your rental business inventory.'
+        }
         size="lg"
         footer={
           <>
             <button type="button" onClick={() => setModalOpen(false)} className="btn-secondary">
               Cancel
             </button>
-            <button type="submit" form="owner-equipment-form" className="btn-primary">
-              {editing ? 'Save Changes' : 'Create Listing'}
+            <button
+              type="submit"
+              disabled={saving}
+              form="owner-equipment-form"
+              className="btn-primary"
+            >
+              {saving ? 'Saving...' : editing ? 'Save Changes' : 'Create Listing'}
             </button>
           </>
         }
@@ -329,8 +546,8 @@ export function EquipmentManagementPage() {
             <FormSelect
               label="Category"
               value={draft.category}
-              onChange={(e) => setDraft((p) => ({ ...p, category: e.target.value as EquipmentCategory }))}
-              options={EQUIPMENT_CATEGORIES.map((c) => ({ value: c, label: c }))}
+              onChange={(e) => setDraft((p) => ({ ...p, category: e.target.value }))}
+              options={categoryOptions}
             />
             <FormInput
               label="Model"
@@ -363,6 +580,20 @@ export function EquipmentManagementPage() {
               value={draft.rentalPricePerAcre}
               onChange={(e) => setDraft((p) => ({ ...p, rentalPricePerAcre: e.target.value }))}
             />
+            {!isPreviewMode && (
+              <FormSelect
+                label="Primary Pricing Unit"
+                value={draft.pricingUnit}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, pricingUnit: e.target.value as PricingUnit }))
+                }
+                options={[
+                  { value: 'PER_HOUR', label: 'Per Hour' },
+                  { value: 'PER_ACRE', label: 'Per Acre' },
+                  { value: 'PER_DAY', label: 'Per Day' },
+                ]}
+              />
+            )}
             <FormInput
               label="Total Quantity"
               type="number"
@@ -382,7 +613,10 @@ export function EquipmentManagementPage() {
               label="Availability Status"
               value={draft.availability}
               onChange={(e) =>
-                setDraft((p) => ({ ...p, availability: e.target.value as EquipmentAvailability }))
+                setDraft((p) => ({
+                  ...p,
+                  availability: e.target.value as EquipmentAvailability,
+                }))
               }
               options={[
                 { value: 'AVAILABLE', label: 'Available' },
@@ -396,7 +630,10 @@ export function EquipmentManagementPage() {
               label="Maintenance Condition"
               value={draft.maintenanceStatus}
               onChange={(e) =>
-                setDraft((p) => ({ ...p, maintenanceStatus: e.target.value as MaintenanceCondition }))
+                setDraft((p) => ({
+                  ...p,
+                  maintenanceStatus: e.target.value as MaintenanceCondition,
+                }))
               }
               options={[
                 { value: 'EXCELLENT', label: 'Excellent' },
@@ -416,7 +653,7 @@ export function EquipmentManagementPage() {
 
           <div>
             <label htmlFor="eq-image" className="label-base">
-              Image Upload (sample filename only — no server upload)
+              Image Reference (filename/label)
             </label>
             <input
               id="eq-image"
@@ -435,14 +672,9 @@ export function EquipmentManagementPage() {
       <ConfirmationDialog
         open={Boolean(toDelete)}
         onClose={() => setToDelete(null)}
-        onConfirm={() => {
-          if (!toDelete) return;
-          deleteEquipment(toDelete.id);
-          toast.info('Equipment deleted', `${toDelete.name} removed from sample fleet.`);
-          setToDelete(null);
-        }}
+        onConfirm={() => void handleConfirmDelete()}
         title="Delete Equipment Listing"
-        description={`Remove "${toDelete?.name ?? ''}" from your rental catalog?`}
+        description={`Remove "${toDelete?.name ?? ''}" from your active rental catalog?`}
         confirmLabel="Delete"
         variant="danger"
       />

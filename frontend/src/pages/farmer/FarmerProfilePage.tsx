@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { Edit2, MapPin, Plus, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { AlertCircle, Edit2, MapPin, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { SectionCard } from '@/components/dashboard/SectionCard';
 import { FormInput } from '@/components/forms/FormInput';
@@ -7,17 +7,25 @@ import { FormTextarea } from '@/components/forms/FormTextarea';
 import { Modal } from '@/components/common/Modal';
 import { ConfirmationDialog } from '@/components/common/ConfirmationDialog';
 import { EmptyState } from '@/components/common/EmptyState';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { useAuth } from '@/context/AuthContext';
 import { useAppData } from '@/context/AppDataContext';
 import { useToastContext } from '@/context/ToastContext';
-import type { AgriculturalField } from '@/types';
-import { isPositiveNumber, isValidEmail, isValidPhone, type ValidationErrors } from '@/utils/validation';
+import { farmerService } from '@/services';
+import type { AgriculturalField, ApiError, FarmerFieldResponse } from '@/types';
+import {
+  isPositiveNumber,
+  isValidEmail,
+  isValidPhone,
+  type ValidationErrors,
+} from '@/utils/validation';
 
 interface FieldDraft {
   name: string;
   village: string;
   district: string;
+  state: string;
   areaAcres: string;
   soilType: string;
   cropType: string;
@@ -29,6 +37,7 @@ const EMPTY_FIELD_DRAFT: FieldDraft = {
   name: '',
   village: '',
   district: '',
+  state: '',
   areaAcres: '',
   soilType: '',
   cropType: '',
@@ -36,16 +45,31 @@ const EMPTY_FIELD_DRAFT: FieldDraft = {
   notes: '',
 };
 
+function mapBackendField(f: FarmerFieldResponse): AgriculturalField {
+  return {
+    id: f.id,
+    farmerId: f.farmerId,
+    name: f.fieldName,
+    village: f.village,
+    district: f.district,
+    areaAcres: Number(f.landArea),
+    soilType: f.soilType ?? undefined,
+    cropType: f.cropType ?? undefined,
+    landmark: f.landmark ?? undefined,
+    notes: f.notes ?? undefined,
+  };
+}
+
 export function FarmerProfilePage() {
-  const { user, isMockMode } = useAuth();
-  const {
-    fields,
-    updateUserProfile,
-    addField,
-    updateField,
-    deleteField,
-  } = useAppData();
+  const { user, isMockMode, refreshCurrentUser } = useAuth();
+  const { fields, updateUserProfile, addField, updateField, deleteField } = useAppData();
   const { toast } = useToastContext();
+
+  const [liveFields, setLiveFields] = useState<AgriculturalField[]>([]);
+  const [loading, setLoading] = useState(!isMockMode);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [savingField, setSavingField] = useState(false);
 
   const [fullName, setFullName] = useState(user?.fullName ?? '');
   const [email, setEmail] = useState(user?.email ?? '');
@@ -65,19 +89,69 @@ export function FarmerProfilePage() {
   >({});
   const [fieldToDelete, setFieldToDelete] = useState<AgriculturalField | null>(null);
 
+  const loadLiveProfile = useCallback(async () => {
+    if (isMockMode) return;
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await farmerService.getProfile();
+      const p = res.data;
+      setFullName(p.fullName);
+      setEmail(p.email);
+      setPhone(p.phone);
+      setVillage(p.village ?? '');
+      setDistrict(p.district ?? '');
+      setStateName(p.state ?? '');
+      setLiveFields(p.fields.map(mapBackendField));
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setLoadError(apiErr.message || 'Unable to load farmer profile.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isMockMode]);
+
+  useEffect(() => {
+    if (!isMockMode && user) {
+      void loadLiveProfile();
+    }
+  }, [isMockMode, user, loadLiveProfile]);
+
   if (!user) return null;
 
-  const myFields = fields.filter((f) => f.farmerId === user.id);
+  const myFields = isMockMode ? fields.filter((f) => f.farmerId === user.id) : liveFields;
 
-  const handleSaveProfile = (event: FormEvent<HTMLFormElement>) => {
+  const handleSaveProfile = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next: ValidationErrors<'fullName' | 'email' | 'phone'> = {};
     if (fullName.trim().length < 2) next.fullName = 'Full name is required.';
-    if (!isValidEmail(email)) next.email = 'Enter a valid email address.';
-    if (!isValidPhone(phone)) next.phone = 'Enter a valid 10–13 digit phone number.';
+    if (isMockMode) {
+      if (!isValidEmail(email)) next.email = 'Enter a valid email address.';
+      if (!isValidPhone(phone)) next.phone = 'Enter a valid 10–13 digit phone number.';
+    }
 
     setProfileErrors(next);
     if (Object.keys(next).length > 0) return;
+
+    if (!isMockMode) {
+      setSavingProfile(true);
+      try {
+        await farmerService.updateProfile({
+          fullName: fullName.trim(),
+          village: village.trim() || undefined,
+          district: district.trim() || undefined,
+          state: stateName.trim() || undefined,
+        });
+        await refreshCurrentUser();
+        toast.success('Profile updated', 'Your farmer profile has been saved.');
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to update profile', apiErr.message);
+      } finally {
+        setSavingProfile(false);
+      }
+      return;
+    }
 
     updateUserProfile(user.id, {
       fullName: fullName.trim(),
@@ -87,18 +161,16 @@ export function FarmerProfilePage() {
       district: district.trim(),
       state: stateName.trim(),
     });
-    toast.success(
-      'Profile updated',
-      isMockMode ? 'Saved to your sample profile in browser state.' : 'Profile saved.'
-    );
+    toast.success('Profile updated', 'Saved to your sample profile in browser state.');
   };
 
   const openAddField = () => {
     setEditingField(null);
     setFieldDraft({
       ...EMPTY_FIELD_DRAFT,
-      village: user.village ?? '',
-      district: user.district ?? '',
+      village: village || user.village || '',
+      district: district || user.district || '',
+      state: stateName || user.state || '',
     });
     setFieldErrors({});
     setFieldModalOpen(true);
@@ -110,6 +182,7 @@ export function FarmerProfilePage() {
       name: field.name,
       village: field.village,
       district: field.district,
+      state: stateName || '',
       areaAcres: String(field.areaAcres),
       soilType: field.soilType ?? '',
       cropType: field.cropType ?? '',
@@ -120,7 +193,7 @@ export function FarmerProfilePage() {
     setFieldModalOpen(true);
   };
 
-  const handleSaveField = (event: FormEvent<HTMLFormElement>) => {
+  const handleSaveField = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const next: ValidationErrors<'name' | 'village' | 'district' | 'areaAcres'> = {};
     if (!fieldDraft.name.trim()) next.name = 'Enter a field name.';
@@ -130,6 +203,42 @@ export function FarmerProfilePage() {
 
     setFieldErrors(next);
     if (Object.keys(next).length > 0) return;
+
+    if (!isMockMode) {
+      setSavingField(true);
+      try {
+        const requestPayload = {
+          fieldName: fieldDraft.name.trim(),
+          village: fieldDraft.village.trim(),
+          district: fieldDraft.district.trim(),
+          state: fieldDraft.state.trim() || undefined,
+          landArea: Number(fieldDraft.areaAcres),
+          areaUnit: 'ACRE',
+          soilType: fieldDraft.soilType.trim() || undefined,
+          cropType: fieldDraft.cropType.trim() || undefined,
+          landmark: fieldDraft.landmark.trim() || undefined,
+          notes: fieldDraft.notes.trim() || undefined,
+        };
+        if (editingField) {
+          const updated = await farmerService.updateField(editingField.id, requestPayload);
+          setLiveFields((prev) =>
+            prev.map((f) => (f.id === editingField.id ? mapBackendField(updated.data) : f))
+          );
+          toast.success('Field updated', `${fieldDraft.name.trim()} saved.`);
+        } else {
+          const created = await farmerService.addField(requestPayload);
+          setLiveFields((prev) => [mapBackendField(created.data), ...prev]);
+          toast.success('Field added', `${fieldDraft.name.trim()} added to your profile.`);
+        }
+        setFieldModalOpen(false);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to save field', apiErr.message);
+      } finally {
+        setSavingField(false);
+      }
+      return;
+    }
 
     if (editingField) {
       updateField(editingField.id, {
@@ -161,24 +270,70 @@ export function FarmerProfilePage() {
     setFieldModalOpen(false);
   };
 
-  const confirmDeleteField = () => {
+  const confirmDeleteField = async () => {
     if (!fieldToDelete) return;
+    if (!isMockMode) {
+      try {
+        await farmerService.deleteField(fieldToDelete.id);
+        setLiveFields((prev) => prev.filter((f) => f.id !== fieldToDelete.id));
+        toast.info('Field deactivated', `${fieldToDelete.name} removed from active fields.`);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Unable to delete field', apiErr.message);
+      } finally {
+        setFieldToDelete(null);
+      }
+      return;
+    }
+
     deleteField(fieldToDelete.id);
     toast.info('Field removed', `${fieldToDelete.name} deleted from your sample profile.`);
     setFieldToDelete(null);
   };
+
+  if (!isMockMode && loading) {
+    return <LoadingSpinner label="Loading farmer profile..." />;
+  }
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Profile & Agricultural Fields"
         description="Manage only your own farmer contact details and farm plots."
-        badge={isMockMode ? <StatusBadge status="PENDING" label="Sample Profile" showDot={false} /> : undefined}
+        badge={
+          isMockMode ? (
+            <StatusBadge status="PENDING" label="Sample Profile" showDot={false} />
+          ) : undefined
+        }
       />
+
+      {loadError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {loadError}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadLiveProfile()}
+            className="btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
 
       <SectionCard
         title="Personal & Contact Details"
-        description="Changes update your logged-in sample profile. Backend persistence is pending Spring Boot integration."
+        description={
+          isMockMode
+            ? 'Changes update your logged-in sample profile.'
+            : 'Email and phone are locked to your verified account credentials.'
+        }
       >
         <form onSubmit={handleSaveProfile} className="space-y-4" noValidate>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -195,6 +350,7 @@ export function FarmerProfilePage() {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               error={profileErrors.email}
+              disabled={!isMockMode}
               required
             />
             <FormInput
@@ -203,6 +359,7 @@ export function FarmerProfilePage() {
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               error={profileErrors.phone}
+              disabled={!isMockMode}
               required
             />
             <FormInput
@@ -225,8 +382,8 @@ export function FarmerProfilePage() {
             />
           </div>
           <div className="flex justify-end">
-            <button type="submit" className="btn-primary">
-              Save Profile Changes
+            <button type="submit" disabled={savingProfile} className="btn-primary">
+              {savingProfile ? 'Saving...' : 'Save Profile Changes'}
             </button>
           </div>
         </form>
@@ -330,8 +487,13 @@ export function FarmerProfilePage() {
             >
               Cancel
             </button>
-            <button type="submit" form="field-form" className="btn-primary">
-              {editingField ? 'Save Field' : 'Add Field'}
+            <button
+              type="submit"
+              disabled={savingField}
+              form="field-form"
+              className="btn-primary"
+            >
+              {savingField ? 'Saving...' : editingField ? 'Save Field' : 'Add Field'}
             </button>
           </>
         }
@@ -402,7 +564,7 @@ export function FarmerProfilePage() {
       <ConfirmationDialog
         open={Boolean(fieldToDelete)}
         onClose={() => setFieldToDelete(null)}
-        onConfirm={confirmDeleteField}
+        onConfirm={() => void confirmDeleteField()}
         title="Delete Agricultural Field"
         description={`Are you sure you want to remove "${fieldToDelete?.name ?? ''}" from your saved fields?`}
         confirmLabel="Delete Field"

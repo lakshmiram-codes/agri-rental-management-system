@@ -13,7 +13,8 @@ export function isValidEmailOrPhone(value: string): boolean {
 }
 
 export function isStrongEnoughPassword(password: string): boolean {
-  return password.trim().length >= 6;
+  const length = password.trim().length;
+  return length >= 8 && length <= 128;
 }
 
 export function isPositiveNumber(value: string | number): boolean {

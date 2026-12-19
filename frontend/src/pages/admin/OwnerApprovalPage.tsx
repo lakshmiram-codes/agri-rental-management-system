@@ -1,39 +1,157 @@
-import { useState } from 'react';
-import { Check, Eye, X } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { AlertCircle, Check, Eye, RefreshCw, X } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/common/DataTable';
 import { StatusBadge } from '@/components/common/StatusBadge';
 import { FilterDropdown } from '@/components/common/FilterDropdown';
+import { LoadingSpinner } from '@/components/common/LoadingSpinner';
 import { Modal } from '@/components/common/Modal';
 import { FormTextarea } from '@/components/forms/FormTextarea';
 import { useAuth } from '@/context/AuthContext';
 import { useAppData } from '@/context/AppDataContext';
 import { useToastContext } from '@/context/ToastContext';
-import type { OwnerRegistrationRequest } from '@/types';
+import { adminService } from '@/services';
+import type {
+  ApiError,
+  ApprovalStatus,
+  OwnerApprovalResponse,
+  OwnerRegistrationRequest,
+} from '@/types';
 import { formatDate } from '@/utils/format';
+
+interface ApprovalRow {
+  id: string;
+  applicantName: string;
+  businessName: string;
+  email: string;
+  phone: string;
+  serviceArea: string;
+  businessAddress: string;
+  gstOrRegNumber?: string | null;
+  fleetSizeEstimate: number;
+  submittedAt: string;
+  status: ApprovalStatus;
+  reviewNotes?: string | null;
+}
+
+function mapPreviewApproval(req: OwnerRegistrationRequest): ApprovalRow {
+  return {
+    id: req.id,
+    applicantName: req.applicantName,
+    businessName: req.businessName,
+    email: req.email,
+    phone: req.phone,
+    serviceArea: req.serviceArea,
+    businessAddress: req.businessAddress,
+    gstOrRegNumber: req.gstOrRegNumber,
+    fleetSizeEstimate: req.fleetSizeEstimate,
+    submittedAt: req.submittedAt,
+    status: req.status,
+    reviewNotes: req.reviewNotes,
+  };
+}
+
+function mapBackendApproval(req: OwnerApprovalResponse): ApprovalRow {
+  return {
+    id: req.ownerProfileId,
+    applicantName: req.applicantName,
+    businessName: req.businessName ?? `${req.applicantName} Rentals`,
+    email: req.email,
+    phone: req.phone,
+    serviceArea: req.serviceArea ?? '—',
+    businessAddress: req.businessAddress ?? '—',
+    gstOrRegNumber: req.gstOrRegNumber,
+    fleetSizeEstimate: req.fleetSizeEstimate ?? 0,
+    submittedAt: req.submittedAt,
+    status: req.status,
+    reviewNotes: req.reviewNotes,
+  };
+}
 
 export function OwnerApprovalPage() {
   const { user: currentAdmin } = useAuth();
   const { ownerRequests, reviewOwnerRequest, isPreviewMode } = useAppData();
   const { toast } = useToastContext();
 
+  const [liveApprovals, setLiveApprovals] = useState<OwnerApprovalResponse[]>([]);
+  const [loading, setLoading] = useState(!isPreviewMode);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
   const [statusFilter, setStatusFilter] = useState('ALL');
-  const [selectedRequest, setSelectedRequest] = useState<OwnerRegistrationRequest | null>(null);
+  const [selectedRequest, setSelectedRequest] = useState<ApprovalRow | null>(null);
   const [reviewDecision, setReviewDecision] = useState<'APPROVED' | 'REJECTED' | null>(null);
   const [reviewNotes, setReviewNotes] = useState('');
 
-  const filtered = ownerRequests.filter(
-    (req) => statusFilter === 'ALL' || req.status === statusFilter
-  );
+  const loadLiveApprovals = useCallback(async () => {
+    if (isPreviewMode) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await adminService.getOwnerApprovals(
+        statusFilter !== 'ALL' ? (statusFilter as ApprovalStatus) : undefined
+      );
+      setLiveApprovals(res.data);
+    } catch (err) {
+      const apiErr = err as ApiError;
+      setError(apiErr.message || 'Unable to load owner approval requests.');
+    } finally {
+      setLoading(false);
+    }
+  }, [isPreviewMode, statusFilter]);
 
-  const openDecision = (req: OwnerRegistrationRequest, decision: 'APPROVED' | 'REJECTED') => {
+  useEffect(() => {
+    if (!isPreviewMode) {
+      void loadLiveApprovals();
+    }
+  }, [isPreviewMode, loadLiveApprovals]);
+
+  const rows: ApprovalRow[] = isPreviewMode
+    ? ownerRequests
+        .filter((req) => statusFilter === 'ALL' || req.status === statusFilter)
+        .map(mapPreviewApproval)
+    : liveApprovals.map(mapBackendApproval);
+
+  const openDecision = (req: ApprovalRow, decision: 'APPROVED' | 'REJECTED') => {
     setSelectedRequest(req);
     setReviewDecision(decision);
     setReviewNotes('');
   };
 
-  const handleConfirmDecision = () => {
+  const handleConfirmDecision = async () => {
     if (!selectedRequest || !reviewDecision || !currentAdmin) return;
+
+    if (!isPreviewMode) {
+      setSubmitting(true);
+      try {
+        const res =
+          reviewDecision === 'APPROVED'
+            ? await adminService.approveOwner(
+                selectedRequest.id,
+                reviewNotes.trim() || undefined
+              )
+            : await adminService.rejectOwner(
+                selectedRequest.id,
+                reviewNotes.trim() || undefined
+              );
+        setLiveApprovals((prev) =>
+          prev.map((a) => (a.ownerProfileId === selectedRequest.id ? res.data : a))
+        );
+        toast.success(
+          `Owner ${reviewDecision.toLowerCase()}`,
+          `${selectedRequest.businessName} updated atomically.`
+        );
+        setSelectedRequest(null);
+        setReviewDecision(null);
+      } catch (err) {
+        const apiErr = err as ApiError;
+        toast.error('Review failed', apiErr.message);
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     reviewOwnerRequest(
       selectedRequest.id,
       reviewDecision,
@@ -48,7 +166,7 @@ export function OwnerApprovalPage() {
     setReviewDecision(null);
   };
 
-  const columns: DataTableColumn<OwnerRegistrationRequest>[] = [
+  const columns: DataTableColumn<ApprovalRow>[] = [
     {
       key: 'business',
       header: 'Business & Applicant',
@@ -69,7 +187,9 @@ export function OwnerApprovalPage() {
     {
       key: 'fleet',
       header: 'Est. Fleet',
-      render: (row) => <span className="text-xs font-medium text-slate-800">{row.fleetSizeEstimate} unit(s)</span>,
+      render: (row) => (
+        <span className="text-xs font-medium text-slate-800">{row.fleetSizeEstimate} unit(s)</span>
+      ),
     },
     {
       key: 'submitted',
@@ -122,17 +242,45 @@ export function OwnerApprovalPage() {
     },
   ];
 
+  if (!isPreviewMode && loading) {
+    return <LoadingSpinner label="Loading owner approval queue..." />;
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Owner Approvals"
         description="Review rental business registration requests and approve or reject onboarding."
-        badge={isPreviewMode ? <StatusBadge status="PENDING" label="Sample Queue" showDot={false} /> : undefined}
+        badge={
+          isPreviewMode ? (
+            <StatusBadge status="PENDING" label="Sample Queue" showDot={false} />
+          ) : undefined
+        }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-xs text-red-700"
+        >
+          <span className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {error}
+          </span>
+          <button
+            type="button"
+            onClick={() => void loadLiveApprovals()}
+            className="btn-secondary px-3 py-1.5 text-xs"
+          >
+            <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      )}
 
       <div className="card flex items-center justify-between gap-3 p-4">
         <p className="text-xs text-slate-600">
-          Showing <strong>{filtered.length}</strong> owner registration request(s).
+          Showing <strong>{rows.length}</strong> owner registration request(s).
         </p>
         <FilterDropdown
           label="Status"
@@ -149,7 +297,7 @@ export function OwnerApprovalPage() {
 
       <DataTable
         columns={columns}
-        data={filtered}
+        data={rows}
         keyExtractor={(row) => row.id}
         emptyTitle="No owner applications found"
       />
@@ -165,7 +313,11 @@ export function OwnerApprovalPage() {
             ? `${reviewDecision === 'APPROVED' ? 'Approve' : 'Reject'} Owner Request`
             : selectedRequest?.businessName ?? 'Request Details'
         }
-        description={selectedRequest ? `Applicant: ${selectedRequest.applicantName} (${selectedRequest.id})` : undefined}
+        description={
+          selectedRequest
+            ? `Applicant: ${selectedRequest.applicantName} (${selectedRequest.id})`
+            : undefined
+        }
         size="md"
         footer={
           reviewDecision ? (
@@ -182,10 +334,13 @@ export function OwnerApprovalPage() {
               </button>
               <button
                 type="button"
-                onClick={handleConfirmDecision}
+                disabled={submitting}
+                onClick={() => void handleConfirmDecision()}
                 className={reviewDecision === 'APPROVED' ? 'btn-primary' : 'btn-danger'}
               >
-                Confirm {reviewDecision === 'APPROVED' ? 'Approval' : 'Rejection'}
+                {submitting
+                  ? 'Saving...'
+                  : `Confirm ${reviewDecision === 'APPROVED' ? 'Approval' : 'Rejection'}`}
               </button>
             </>
           ) : (
@@ -208,7 +363,9 @@ export function OwnerApprovalPage() {
               </div>
               <div>
                 <dt className="text-slate-400">Registration / GST</dt>
-                <dd className="font-medium text-slate-800">{selectedRequest.gstOrRegNumber ?? '—'}</dd>
+                <dd className="font-medium text-slate-800">
+                  {selectedRequest.gstOrRegNumber ?? '—'}
+                </dd>
               </div>
               <div>
                 <dt className="text-slate-400">Email / Phone</dt>
@@ -218,7 +375,9 @@ export function OwnerApprovalPage() {
               </div>
               <div>
                 <dt className="text-slate-400">Estimated Fleet Size</dt>
-                <dd className="font-medium text-slate-800">{selectedRequest.fleetSizeEstimate} machine(s)</dd>
+                <dd className="font-medium text-slate-800">
+                  {selectedRequest.fleetSizeEstimate} machine(s)
+                </dd>
               </div>
               <div className="sm:col-span-2">
                 <dt className="text-slate-400">Service Area & Address</dt>

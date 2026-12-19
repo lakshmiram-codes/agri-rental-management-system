@@ -121,7 +121,9 @@ export interface RegisterPayload {
 export interface AuthSession {
   user: User;
   token: string;
+  refreshToken?: string;
   expiresAt: string;
+  refreshExpiresAt?: string;
   isMockSession: boolean;
 }
 

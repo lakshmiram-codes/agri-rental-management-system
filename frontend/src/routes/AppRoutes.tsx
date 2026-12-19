@@ -57,8 +57,9 @@ import {
 } from './roleConfig';
 
 function RoleDashboardShell({ role }: { role: UserRole }) {
-  const { user, logout, isMockSession } = useAuth();
-  const { notifications, markNotificationRead, markAllNotificationsRead } = useAppData();
+  const { user, logout } = useAuth();
+  const { notifications, markNotificationRead, markAllNotificationsRead, isPreviewMode } =
+    useAppData();
   const navigate = useNavigate();
 
   if (!user) return null;
@@ -77,7 +78,8 @@ function RoleDashboardShell({ role }: { role: UserRole }) {
       user={user}
       navItems={ROLE_NAV_ITEMS[role]}
       pageTitle={`${ROLE_LABEL[role]} Dashboard`}
-      isPreviewMode={isMockSession}
+      isPreviewMode={isPreviewMode}
+      notificationsUnavailable={!isPreviewMode}
       notifications={roleNotifications}
       onMarkNotificationRead={markNotificationRead}
       onMarkAllNotificationsRead={() => markAllNotificationsRead(role)}

@@ -47,7 +47,6 @@ class SchedulingConflictIntegrationTest {
     @Autowired private RentalBusinessRepository rentalBusinessRepository;
     @Autowired private EquipmentRepository equipmentRepository;
     @Autowired private BookingRepository bookingRepository;
-    @Autowired private BookingConflictRepository bookingConflictRepository;
     @Autowired private MaintenanceTaskRepository maintenanceTaskRepository;
     @Autowired private ShortageAlertRepository shortageAlertRepository;
     @Autowired private WaitlistEntryRepository waitlistEntryRepository;

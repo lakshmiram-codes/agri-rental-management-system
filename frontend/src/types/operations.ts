@@ -46,7 +46,9 @@ export type BreakdownStatus =
   | 'REPORTED'
   | 'UNDER_REVIEW'
   | 'MAINTENANCE_ASSIGNED'
-  | 'RESOLVED';
+  | 'IN_PROGRESS'
+  | 'RESOLVED'
+  | 'CLOSED';
 
 export interface BreakdownReport {
   id: string;

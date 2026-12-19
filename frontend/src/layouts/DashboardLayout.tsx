@@ -8,6 +8,7 @@ export interface DashboardLayoutProps {
   navItems: ReadonlyArray<SidebarNavItem>;
   pageTitle?: string;
   isPreviewMode?: boolean;
+  notificationsUnavailable?: boolean;
   notifications: ReadonlyArray<Notification>;
   onMarkNotificationRead: (id: string) => void;
   onMarkAllNotificationsRead: () => void;
@@ -23,6 +24,7 @@ export function DashboardLayout({
   navItems,
   pageTitle,
   isPreviewMode = false,
+  notificationsUnavailable = false,
   notifications,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -49,6 +51,7 @@ export function DashboardLayout({
           user={user}
           pageTitle={pageTitle}
           isPreviewMode={isPreviewMode}
+          notificationsUnavailable={notificationsUnavailable}
           notifications={notifications}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           onMarkNotificationRead={onMarkNotificationRead}

@@ -1,26 +1,31 @@
 import {
+  AlertTriangle,
   Bell,
+  BellOff,
+  Briefcase,
   Calendar,
   CheckCheck,
   CreditCard,
+  Receipt,
   ShieldCheck,
   Wrench,
-  Briefcase,
 } from 'lucide-react';
-import type { Notification, NotificationType } from '@/types';
+import type { BackendNotificationType, Notification } from '@/types';
 import { formatDateTime } from '@/utils/format';
 import { cn } from '@/utils/cn';
 
-const TYPE_STYLES: Record<NotificationType, string> = {
+const TYPE_STYLES: Record<BackendNotificationType, string> = {
   BOOKING: 'bg-agri-50 text-agri-700',
   JOB: 'bg-sky-50 text-sky-700',
   MAINTENANCE: 'bg-amber-50 text-amber-700',
+  BREAKDOWN: 'bg-red-50 text-red-700',
   PAYMENT: 'bg-emerald-50 text-emerald-700',
-  SYSTEM: 'bg-slate-100 text-slate-600',
+  INVOICE: 'bg-emerald-50 text-emerald-700',
   APPROVAL: 'bg-purple-50 text-purple-700',
+  SYSTEM: 'bg-slate-100 text-slate-600',
 };
 
-function NotificationIcon({ type }: { type: NotificationType }) {
+function NotificationIcon({ type }: { type: BackendNotificationType }) {
   const cls = 'h-4 w-4';
   switch (type) {
     case 'BOOKING':
@@ -29,8 +34,12 @@ function NotificationIcon({ type }: { type: NotificationType }) {
       return <Briefcase className={cls} aria-hidden="true" />;
     case 'MAINTENANCE':
       return <Wrench className={cls} aria-hidden="true" />;
+    case 'BREAKDOWN':
+      return <AlertTriangle className={cls} aria-hidden="true" />;
     case 'PAYMENT':
       return <CreditCard className={cls} aria-hidden="true" />;
+    case 'INVOICE':
+      return <Receipt className={cls} aria-hidden="true" />;
     case 'APPROVAL':
       return <ShieldCheck className={cls} aria-hidden="true" />;
     default:
@@ -40,6 +49,7 @@ function NotificationIcon({ type }: { type: NotificationType }) {
 
 export interface NotificationPanelProps {
   notifications: ReadonlyArray<Notification>;
+  unavailable?: boolean;
   onMarkAsRead: (id: string) => void;
   onMarkAllAsRead: () => void;
   onSelectNotification?: (notification: Notification) => void;
@@ -49,6 +59,7 @@ export interface NotificationPanelProps {
 
 export function NotificationPanel({
   notifications,
+  unavailable = false,
   onMarkAsRead,
   onMarkAllAsRead,
   onSelectNotification,
@@ -88,7 +99,18 @@ export function NotificationPanel({
       </div>
 
       <div className="max-h-96 overflow-y-auto divide-y divide-slate-100">
-        {notifications.length === 0 ? (
+        {unavailable ? (
+          <div className="px-4 py-8 text-center">
+            <BellOff className="mx-auto mb-2 h-6 w-6 text-amber-500" aria-hidden="true" />
+            <p className="text-sm font-medium text-slate-800">
+              Notification feed unavailable
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Live notification list/read endpoints (<code>GET /api/notifications</code>) are not
+              configured in this release. Check your booking, job, and approval queues directly.
+            </p>
+          </div>
+        ) : notifications.length === 0 ? (
           <div className="px-4 py-10 text-center">
             <Bell className="mx-auto mb-2 h-6 w-6 text-slate-300" aria-hidden="true" />
             <p className="text-sm font-medium text-slate-700">All caught up</p>
